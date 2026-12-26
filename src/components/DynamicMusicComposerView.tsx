@@ -2,12 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
   Eraser,
+  Flame,
+  Layers,
   Music2,
   Play,
-  Repeat,
   RotateCcw,
   Square,
 } from 'lucide-react';
+import { computeBgmLoopMetadata } from '../audio/godotMapping';
 import {
   DRUM_HIT_CHOICES,
   MELODIC_NOTE_CHOICES,
@@ -15,79 +17,74 @@ import {
   midiToNoteName,
 } from '../audio/presets';
 import {
-  DynamicSequencerController,
+  AdaptiveBgmController,
+  BgmStemMode,
   cycleStepNote,
   getStepDurationSeconds,
   isTrackAudible,
-  renderMusicThemeToWavBlob,
-  setSequencerStepNote,
+  renderBgmSceneToWav,
   toggleSequencerStep,
-  triggerTrackStep,
+  triggerBgmTrackStep,
 } from '../audio/sequencerEngine';
-import { getSharedAudioContext } from '../audio/synthEngine';
+import { getSharedAudioContext, getSharedMasterInput } from '../audio/synthEngine';
 import {
-  MusicTheme,
-  MusicThemeId,
+  BgmScene,
+  BgmSceneId,
+  SampleRateOption,
   SequencerTrack,
-  SfxParams,
-  SfxPresetId,
   WaveformType,
 } from '../audio/types';
 import { triggerFileDownload } from '../audio/wavEncoder';
-import { AudioMappingPanel } from './AudioMappingPanel';
+import { WaveformVisualizer } from './WaveformVisualizer';
 
 interface DynamicMusicComposerViewProps {
-  themes: MusicTheme[];
-  sfxList: SfxParams[];
-  selectedThemeId: MusicThemeId;
-  onSelectThemeId: (id: MusicThemeId) => void;
-  onUpdateTheme: (id: MusicThemeId, updater: (prev: MusicTheme) => MusicTheme) => void;
-  onResetTheme: (id: MusicThemeId) => void;
-  onUpdateSfxEvent: (id: SfxPresetId, gameEvent: string) => void;
+  scenes: BgmScene[];
+  selectedSceneId: BgmSceneId;
+  sampleRate: SampleRateOption;
+  onSelectSceneId: (id: BgmSceneId) => void;
+  onUpdateScene: (id: BgmSceneId, updater: (prev: BgmScene) => BgmScene) => void;
+  onResetScene: (id: BgmSceneId) => void;
 }
 
 const MELODIC_WAVEFORMS = WAVEFORM_OPTIONS.filter((w) => w.value !== 'noise');
 
 export function DynamicMusicComposerView({
-  themes,
-  sfxList,
-  selectedThemeId,
-  onSelectThemeId,
-  onUpdateTheme,
-  onResetTheme,
-  onUpdateSfxEvent,
+  scenes,
+  selectedSceneId,
+  sampleRate,
+  onSelectSceneId,
+  onUpdateScene,
+  onResetScene,
 }: DynamicMusicComposerViewProps) {
-  const activeTheme = useMemo(
-    () => themes.find((t) => t.id === selectedThemeId) ?? themes[0],
-    [themes, selectedThemeId]
+  const activeScene = useMemo(
+    () => scenes.find((s) => s.id === selectedSceneId) ?? scenes[0],
+    [scenes, selectedSceneId]
   );
 
-  const activeThemeRef = useRef<MusicTheme>(activeTheme);
-  activeThemeRef.current = activeTheme;
+  const activeSceneRef = useRef<BgmScene>(activeScene);
+  activeSceneRef.current = activeScene;
 
-  const controllerRef = useRef<DynamicSequencerController | null>(null);
+  const controllerRef = useRef<AdaptiveBgmController | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentStep, setCurrentStep] = useState(-1);
-  const [isExportingWav, setIsExportingWav] = useState(false);
-  const [exportCycles, setExportCycles] = useState<number>(2);
+  const [exportStatus, setExportStatus] = useState('');
+  const [isExporting, setIsExporting] = useState(false);
   const [editMode, setEditMode] = useState<'toggle' | 'pitch'>('toggle');
   const [brushMelodicNote, setBrushMelodicNote] = useState<number>(60);
   const [brushDrumNote, setBrushDrumNote] = useState<number>(36);
 
   useEffect(() => {
-    const controller = new DynamicSequencerController(
-      () => activeThemeRef.current,
-      (step) => setCurrentStep(step),
-      () => {
-        setIsPlaying(false);
-        setCurrentStep(-1);
-      }
+    const controller = new AdaptiveBgmController(
+      () => activeSceneRef.current,
+      (step) => setCurrentStep(step)
     );
     controllerRef.current = controller;
     return () => {
       controller.stop();
     };
   }, []);
+
+  const loopMeta = useMemo(() => computeBgmLoopMetadata(activeScene), [activeScene]);
 
   const handleTogglePlay = () => {
     const controller = controllerRef.current;
@@ -102,36 +99,28 @@ export function DynamicMusicComposerView({
     }
   };
 
-  const handleSelectThemeAndPlay = (id: MusicThemeId) => {
-    onSelectThemeId(id);
-    const controller = controllerRef.current;
-    if (controller && !isPlaying) {
-      window.setTimeout(() => {
-        controller.start();
-        setIsPlaying(true);
-      }, 20);
-    }
-  };
-
   const auditionSingleNote = (track: SequencerTrack, note: number) => {
     try {
       const ctx = getSharedAudioContext();
-      triggerTrackStep(
+      triggerBgmTrackStep(
         ctx,
-        ctx.destination,
+        getSharedMasterInput(),
         null,
         track,
         note,
         ctx.currentTime + 0.005,
-        getStepDurationSeconds(activeTheme.bpm)
+        getStepDurationSeconds(activeScene.bpm),
+        activeScene.ps2Grit
       );
     } catch {
-      // Audio context may be unavailable in non-interactive headless states
+      // Ignore if audio context cannot start without gesture
     }
   };
 
   const handleStepClick = (track: SequencerTrack, stepIndex: number) => {
-    onUpdateTheme(activeTheme.id, (prev) => ({
+    const isDrum =
+      track.instrument === 'industrial_drums' || track.instrument === 'hype_perc';
+    onUpdateScene(activeScene.id, (prev) => ({
       ...prev,
       tracks: prev.tracks.map((tr) => {
         if (tr.id !== track.id) return tr;
@@ -141,12 +130,11 @@ export function DynamicMusicComposerView({
           if (note !== null) auditionSingleNote(updated, note);
           return updated;
         }
-        const preferred =
-          tr.instrument === 'drums'
-            ? brushDrumNote
-            : tr.instrument === 'bass'
-              ? Math.min(brushMelodicNote, 48)
-              : brushMelodicNote;
+        const preferred = isDrum
+          ? brushDrumNote
+          : tr.instrument === 'analog_bass'
+            ? Math.min(brushMelodicNote, 48)
+            : brushMelodicNote;
         const updated = toggleSequencerStep(tr, stepIndex, preferred);
         const note = updated.steps[stepIndex];
         if (note !== null) auditionSingleNote(updated, note);
@@ -161,7 +149,7 @@ export function DynamicMusicComposerView({
     stepIndex: number
   ) => {
     e.preventDefault();
-    onUpdateTheme(activeTheme.id, (prev) => ({
+    onUpdateScene(activeScene.id, (prev) => ({
       ...prev,
       tracks: prev.tracks.map((tr) => {
         if (tr.id !== track.id) return tr;
@@ -173,56 +161,83 @@ export function DynamicMusicComposerView({
     }));
   };
 
-  const handleClearPattern = () => {
-    onUpdateTheme(activeTheme.id, (prev) => ({
-      ...prev,
-      tracks: prev.tracks.map((tr) => ({
-        ...tr,
-        steps: tr.steps.map(() => null),
-      })),
-    }));
-  };
-
   const handleTrackPatch = (trackId: string, patch: Partial<SequencerTrack>) => {
-    onUpdateTheme(activeTheme.id, (prev) => ({
+    onUpdateScene(activeScene.id, (prev) => ({
       ...prev,
       tracks: prev.tracks.map((tr) => (tr.id === trackId ? { ...tr, ...patch } : tr)),
     }));
   };
 
-  const handleExportThemeWav = async () => {
-    setIsExportingWav(true);
+  const handleClearPattern = () => {
+    onUpdateScene(activeScene.id, (prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((tr) => ({ ...tr, steps: tr.steps.map(() => null) })),
+    }));
+  };
+
+  const handleExportWav = async (stemMode: BgmStemMode) => {
+    setIsExporting(true);
+    setExportStatus('');
     try {
-      const blob = await renderMusicThemeToWavBlob(activeTheme, exportCycles);
-      triggerFileDownload(blob, `${activeTheme.id}.wav`);
+      const result = await renderBgmSceneToWav(activeScene, sampleRate, stemMode);
+      const suffix =
+        stemMode === 'full'
+          ? ''
+          : stemMode === 'base_loop'
+            ? '_base_loop'
+            : '_hype_layer';
+      const filename = `${activeScene.id}${suffix}.wav`;
+      triggerFileDownload(result.blob, filename);
+      setExportStatus(
+        `Esportato ${filename} · Stereo ${sampleRate / 1000} kHz · Seamless 0.000s → ${loopMeta.loop_end_sec.toFixed(3)}s · Picco ${result.limiterReport.outputPeakDbfs.toFixed(1)} dBFS`
+      );
     } finally {
-      setIsExportingWav(false);
+      setIsExporting(false);
     }
   };
 
-  const loopDurationSec = (16 * getStepDurationSeconds(activeTheme.bpm)).toFixed(2);
+  const handleExportBothStems = async () => {
+    setIsExporting(true);
+    setExportStatus('');
+    try {
+      const base = await renderBgmSceneToWav(activeScene, sampleRate, 'base_loop');
+      triggerFileDownload(base.blob, `${activeScene.id}_base_loop.wav`);
+      const hype = await renderBgmSceneToWav(activeScene, sampleRate, 'hype_layer');
+      triggerFileDownload(hype.blob, `${activeScene.id}_hype_layer.wav`);
+      setExportStatus(
+        `Esportati stem separati: ${activeScene.id}_base_loop.wav + ${activeScene.id}_hype_layer.wav (Zero-crossing seamless, -1.0 dBFS)`
+      );
+    } finally {
+      setIsExporting(false);
+    }
+  };
 
   return (
-    <div className="flex flex-col gap-6" aria-label="Dynamic Music Composer">
-      {/* Top Adaptive Theme Bar + Transport Controls */}
-      <section className="border border-[#1E2738] bg-[#111620] rounded-lg p-5 flex flex-col gap-5">
+    <div className="flex flex-col gap-5" aria-label="Adaptive BGM Loop Sequencer">
+      {/* Top Scene Contexts & Transport */}
+      <section className="dark-glass-panel rounded-lg p-5 flex flex-col gap-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <Music2 className="w-4 h-4 text-amber-400 shrink-0" />
-              <h1 className="text-2xl font-semibold tracking-tight text-slate-50 text-balance">
-                {activeTheme.name}
-              </h1>
+            <div className="flex items-center gap-2 text-xs font-mono text-slate-400">
+              <Music2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>{activeScene.id}</span>
+              <span aria-hidden="true">·</span>
+              <span>EventBus: {activeScene.eventBusSignal}</span>
+              <span aria-hidden="true">·</span>
+              <span>Bus Godot: BGM (Stereo)</span>
             </div>
-            <p className="text-sm text-slate-400 mt-1">{activeTheme.description}</p>
+            <h1 className="text-2xl font-semibold tracking-tight text-slate-50 mt-1 text-balance">
+              {activeScene.name}
+            </h1>
+            <p className="text-xs text-slate-400 mt-1">{activeScene.description}</p>
             <div className="flex flex-wrap items-center gap-2 mt-2 text-xs font-mono tabular-nums text-slate-400">
-              <span>{activeTheme.bpm} BPM</span>
+              <span>{loopMeta.bpm} BPM</span>
               <span aria-hidden="true">·</span>
-              <span>{activeTheme.scaleName}</span>
+              <span>{activeScene.scaleName}</span>
               <span aria-hidden="true">·</span>
-              <span>Ciclo {loopDurationSec} s</span>
-              <span aria-hidden="true">·</span>
-              <span>Evento {activeTheme.gameEvent}</span>
+              <span>
+                Seamless Loop {loopMeta.loop_start_sec.toFixed(2)}s → {loopMeta.loop_end_sec.toFixed(3)}s ({activeScene.bars} battute)
+              </span>
             </div>
           </div>
 
@@ -239,98 +254,103 @@ export function DynamicMusicComposerView({
               {isPlaying ? (
                 <>
                   <Square className="w-4 h-4 fill-current" />
-                  Ferma
+                  Ferma Loop
                 </>
               ) : (
                 <>
                   <Play className="w-4 h-4 fill-current" />
-                  Riproduci
+                  Riproduci Loop
                 </>
               )}
             </button>
 
-            <div className="flex items-center rounded-md border border-[#2A364D] bg-[#141B27] overflow-hidden">
-              {activeTheme.loop && (
-                <select
-                  aria-label="Numero di cicli loop per esportazione WAV"
-                  value={exportCycles}
-                  onChange={(e) => setExportCycles(Number(e.target.value))}
-                  className="px-2.5 py-2.5 text-xs font-mono bg-[#0D1119] text-slate-300 border-r border-[#2A364D] focus:outline-none"
-                >
-                  <option value={1}>1× ciclo</option>
-                  <option value={2}>2× cicli</option>
-                  <option value={4}>4× cicli</option>
-                </select>
-              )}
-              <button
-                type="button"
-                onClick={handleExportThemeWav}
-                disabled={isExportingWav}
-                className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-100 hover:bg-[#1B2435] disabled:opacity-50 transition-colors whitespace-nowrap"
-              >
-                <Download className="w-4 h-4" />
-                {isExportingWav ? 'Rendering...' : 'Esporta .WAV'}
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => handleExportWav('full')}
+              disabled={isExporting}
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 text-sm font-medium rounded-md border border-[#2A364D] bg-[#131925] text-slate-100 hover:bg-[#1B2435] disabled:opacity-50 transition-colors whitespace-nowrap"
+            >
+              <Download className="w-4 h-4" />
+              {isExporting ? 'Rendering...' : 'Esporta Loop .WAV'}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportBothStems}
+              disabled={isExporting}
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium rounded-md border border-[#2A364D] bg-[#0F141F] text-slate-200 hover:border-amber-500/60 hover:text-amber-300 disabled:opacity-50 transition-colors whitespace-nowrap"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Esporta Stem (Base + Hype)
+            </button>
           </div>
         </div>
 
-        {/* Adaptive Theme Selector Row (live switchable during playback) */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-4 border-t border-[#1E2738]">
-          {themes.map((theme) => {
-            const isSelected = theme.id === activeTheme.id;
+        {exportStatus && (
+          <div className="text-xs font-mono text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 rounded-md px-3 py-2">
+            {exportStatus}
+          </div>
+        )}
+
+        {/* All 5 Real SLA Scene Presets */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-2.5 pt-3 border-t border-[#202939]">
+          {scenes.map((scene) => {
+            const isSelected = scene.id === activeScene.id;
             return (
               <button
-                key={theme.id}
+                key={scene.id}
                 type="button"
                 aria-pressed={isSelected}
-                onClick={() => onSelectThemeId(theme.id)}
-                className={`text-left px-4 py-3 rounded-md border transition-colors ${
+                onClick={() => onSelectSceneId(scene.id)}
+                className={`text-left px-3.5 py-3 rounded-md border transition-colors ${
                   isSelected
                     ? 'bg-[#192233] border-amber-500/80 text-slate-100'
-                    : 'bg-[#0D1119] border-[#1E2738] text-slate-300 hover:bg-[#141B28]'
+                    : 'bg-[#0A0D13] border-[#1E2738] text-slate-300 hover:bg-[#131A27]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <span
-                    className={`text-sm font-semibold ${
+                    className={`text-xs font-semibold truncate ${
                       isSelected ? 'text-amber-400' : 'text-slate-100'
                     }`}
                   >
-                    {theme.name}
+                    {scene.name}
                   </span>
-                  <span className="font-mono tabular-nums text-xs text-slate-400">
-                    {theme.bpm} BPM
+                  <span className="font-mono tabular-nums text-[11px] text-slate-400 shrink-0">
+                    {scene.bpm} BPM
                   </span>
                 </div>
-                <div className="text-xs font-mono text-slate-400 mt-1 truncate">
-                  {theme.gameEvent} · {theme.loop ? 'Loop adattivo' : 'One-shot'}
+                <div className="text-[11px] text-slate-400 mt-1 truncate">
+                  {scene.contextLabel}
+                </div>
+                <div className="text-[10px] font-mono text-slate-500 mt-1 truncate">
+                  {scene.id}
                 </div>
               </button>
             );
           })}
         </div>
 
-        {/* Global Sequencer Controls: BPM, Reverb, Loop, Reset, Clear */}
+        {/* Global Sequencer Parameters + Hype Layer & Separate Stems Toggle */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-4 items-end pt-2">
-          <div className="lg:col-span-4 flex flex-col gap-1.5">
+          <div className="lg:col-span-3 flex flex-col gap-1">
             <div className="flex items-baseline justify-between">
-              <label htmlFor="seq-bpm" className="text-xs font-medium text-slate-300">
+              <label htmlFor="bgm-bpm" className="text-xs font-medium text-slate-300">
                 Tempo (BPM)
               </label>
               <span className="font-mono tabular-nums text-xs text-amber-400">
-                {activeTheme.bpm} BPM
+                {activeScene.bpm} BPM
               </span>
             </div>
             <input
-              id="seq-bpm"
+              id="bgm-bpm"
               type="range"
-              min={60}
-              max={190}
+              min={68}
+              max={185}
               step={1}
-              value={activeTheme.bpm}
+              value={activeScene.bpm}
               onChange={(e) =>
-                onUpdateTheme(activeTheme.id, (prev) => ({
+                onUpdateScene(activeScene.id, (prev) => ({
                   ...prev,
                   bpm: Number(e.target.value),
                 }))
@@ -339,24 +359,50 @@ export function DynamicMusicComposerView({
             />
           </div>
 
-          <div className="lg:col-span-3 flex flex-col gap-1.5">
+          <div className="lg:col-span-2 flex flex-col gap-1">
             <div className="flex items-baseline justify-between">
-              <label htmlFor="seq-reverb" className="text-xs font-medium text-slate-300">
-                Riverbero Master
+              <label htmlFor="bgm-ps2-grit" className="text-xs font-medium text-slate-300">
+                Filtro PS2 Grit
               </label>
               <span className="font-mono tabular-nums text-xs text-amber-400">
-                {Math.round(activeTheme.reverb * 100)}%
+                {Math.round(activeScene.ps2Grit * 100)}%
               </span>
             </div>
             <input
-              id="seq-reverb"
+              id="bgm-ps2-grit"
               type="range"
               min={0}
               max={1}
-              step={0.01}
-              value={activeTheme.reverb}
+              step={0.02}
+              value={activeScene.ps2Grit}
               onChange={(e) =>
-                onUpdateTheme(activeTheme.id, (prev) => ({
+                onUpdateScene(activeScene.id, (prev) => ({
+                  ...prev,
+                  ps2Grit: Number(e.target.value),
+                }))
+              }
+              className="studio-slider w-full"
+            />
+          </div>
+
+          <div className="lg:col-span-2 flex flex-col gap-1">
+            <div className="flex items-baseline justify-between">
+              <label htmlFor="bgm-reverb" className="text-xs font-medium text-slate-300">
+                Riverbero Bunker
+              </label>
+              <span className="font-mono tabular-nums text-xs text-amber-400">
+                {Math.round(activeScene.reverb * 100)}%
+              </span>
+            </div>
+            <input
+              id="bgm-reverb"
+              type="range"
+              min={0}
+              max={0.9}
+              step={0.02}
+              value={activeScene.reverb}
+              onChange={(e) =>
+                onUpdateScene(activeScene.id, (prev) => ({
                   ...prev,
                   reverb: Number(e.target.value),
                 }))
@@ -368,31 +414,54 @@ export function DynamicMusicComposerView({
           <div className="lg:col-span-5 flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
-              aria-pressed={activeTheme.loop}
+              aria-pressed={activeScene.hypeActive}
               onClick={() =>
-                onUpdateTheme(activeTheme.id, (prev) => ({ ...prev, loop: !prev.loop }))
+                onUpdateScene(activeScene.id, (prev) => ({
+                  ...prev,
+                  hypeActive: !prev.hypeActive,
+                }))
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap ${
+                activeScene.hypeActive
+                  ? 'border-rose-500/80 bg-rose-500/15 text-rose-300'
+                  : 'border-[#263248] bg-[#0B0E14] text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Flame className="w-3.5 h-3.5" />
+              Hype Layer (HP&lt;25% / JP=100): {activeScene.hypeActive ? 'ON' : 'OFF'}
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={activeScene.exportSeparateStems}
+              onClick={() =>
+                onUpdateScene(activeScene.id, (prev) => ({
+                  ...prev,
+                  exportSeparateStems: !prev.exportSeparateStems,
+                }))
               }
               className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-                activeTheme.loop
+                activeScene.exportSeparateStems
                   ? 'border-amber-500/70 bg-amber-500/10 text-amber-300'
                   : 'border-[#263248] text-slate-400 hover:text-slate-200'
               }`}
             >
-              <Repeat className="w-3.5 h-3.5" />
-              {activeTheme.loop ? 'Loop attivo' : 'One-shot'}
+              Stem nel .ZIP: {activeScene.exportSeparateStems ? 'Sì' : 'No'}
             </button>
+
             <button
               type="button"
-              onClick={() => onResetTheme(activeTheme.id)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-[#263248] text-slate-300 hover:bg-[#192233] transition-colors whitespace-nowrap"
+              onClick={() => onResetScene(activeScene.id)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-md border border-[#263248] text-slate-300 hover:bg-[#192233] transition-colors whitespace-nowrap"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              Ripristina tema
+              Reset
             </button>
+
             <button
               type="button"
               onClick={handleClearPattern}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-[#263248] text-slate-300 hover:bg-[#192233] transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-md border border-[#263248] text-slate-300 hover:bg-[#192233] transition-colors whitespace-nowrap"
             >
               <Eraser className="w-3.5 h-3.5" />
               Pulisci
@@ -401,16 +470,22 @@ export function DynamicMusicComposerView({
         </div>
       </section>
 
-      {/* Center Multi-Track 16-Step Sequencer */}
+      {/* Live Master Analyzer for BGM Monitoring */}
+      <WaveformVisualizer
+        isLiveStream={isPlaying}
+        sampleRate={sampleRate}
+        title="Master Bus BGM · Spettro / Oscilloscopio Live & Limiter -1.0 dBFS"
+      />
+
+      {/* Multi-Track FM / Industrial Sequencer Grid */}
       <section
-        aria-label="Griglia Sequencer a 16 Step"
-        className="border border-[#1E2738] bg-[#111620] rounded-lg overflow-hidden"
+        aria-label="Sequencer Industriale a 16 Step"
+        className="dark-glass-panel rounded-lg overflow-hidden"
       >
-        {/* Brush / Click Mode Toolbar */}
-        <div className="px-4 py-3 border-b border-[#1E2738] bg-[#0D1119] flex flex-wrap items-center justify-between gap-3">
+        <div className="px-4 py-3 border-b border-[#202939] bg-[#0B0E15] flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
             <span className="text-xs font-medium text-slate-300">Modalità clic:</span>
-            <div className="inline-flex p-0.5 bg-[#0B0E14] border border-[#1E2738] rounded-md">
+            <div className="inline-flex p-0.5 bg-[#080A0E] border border-[#1E2738] rounded-md">
               <button
                 type="button"
                 aria-pressed={editMode === 'toggle'}
@@ -436,16 +511,35 @@ export function DynamicMusicComposerView({
                 Cambia nota
               </button>
             </div>
+
+            <label className="flex items-center gap-2 text-xs text-slate-400">
+              <span>Battute loop</span>
+              <select
+                aria-label="Numero di battute del loop seamless"
+                value={activeScene.bars}
+                onChange={(e) =>
+                  onUpdateScene(activeScene.id, (prev) => ({
+                    ...prev,
+                    bars: Number(e.target.value),
+                  }))
+                }
+                className="px-2 py-1 font-mono text-xs bg-[#080A0E] border border-[#263248] rounded text-slate-100 focus:border-amber-500 focus:outline-none"
+              >
+                <option value={1}>1 battuta</option>
+                <option value={2}>2 battute</option>
+                <option value={4}>4 battute</option>
+              </select>
+            </label>
           </div>
 
           <div className="flex flex-wrap items-center gap-4 text-xs">
             <label className="flex items-center gap-2 text-slate-400">
-              <span>Nota pennello</span>
+              <span>Nota FM/Synth</span>
               <select
-                aria-label="Nota melodica da inserire negli step"
+                aria-label="Nota melodica pennello"
                 value={brushMelodicNote}
                 onChange={(e) => setBrushMelodicNote(Number(e.target.value))}
-                className="px-2 py-1 font-mono text-xs bg-[#0B0E14] border border-[#263248] rounded text-slate-100 focus:border-amber-500 focus:outline-none"
+                className="px-2 py-1 font-mono text-xs bg-[#080A0E] border border-[#263248] rounded text-slate-100 focus:border-amber-500 focus:outline-none"
               >
                 {MELODIC_NOTE_CHOICES.map((n) => (
                   <option key={n.midi} value={n.midi}>
@@ -456,12 +550,12 @@ export function DynamicMusicComposerView({
             </label>
 
             <label className="flex items-center gap-2 text-slate-400">
-              <span>Colpo batteria</span>
+              <span>Kit Industriale</span>
               <select
-                aria-label="Suono percussivo da inserire negli step"
+                aria-label="Colpo batteria industriale pennello"
                 value={brushDrumNote}
                 onChange={(e) => setBrushDrumNote(Number(e.target.value))}
-                className="px-2 py-1 font-mono text-xs bg-[#0B0E14] border border-[#263248] rounded text-slate-100 focus:border-amber-500 focus:outline-none"
+                className="px-2 py-1 font-mono text-xs bg-[#080A0E] border border-[#263248] rounded text-slate-100 focus:border-amber-500 focus:outline-none"
               >
                 {DRUM_HIT_CHOICES.map((d) => (
                   <option key={d.midi} value={d.midi}>
@@ -473,13 +567,12 @@ export function DynamicMusicComposerView({
           </div>
         </div>
 
-        {/* Scrollable Grid Container (prevents horizontal page overflow on mobile) */}
         <div className="overflow-x-auto">
-          <div className="min-w-[880px] p-4 flex flex-col gap-2.5">
+          <div className="min-w-[900px] p-4 flex flex-col gap-2">
             {/* Step Ruler */}
-            <div className="grid grid-cols-[210px_1fr] gap-3 items-center">
+            <div className="grid grid-cols-[224px_1fr] gap-3 items-center">
               <div className="text-xs font-medium text-slate-400 pl-1 whitespace-nowrap">
-                Tracce ({activeTheme.tracks.length}) · Clic dx: nota
+                Tracce ({activeScene.tracks.length}) · Clic dx: nota
               </div>
               <div className="grid grid-cols-16 gap-1">
                 {Array.from({ length: 16 }, (_, idx) => {
@@ -503,27 +596,41 @@ export function DynamicMusicComposerView({
               </div>
             </div>
 
-            {/* Track Rows */}
-            {activeTheme.tracks.map((track) => {
-              const audible = isTrackAudible(track, activeTheme.tracks);
-              const isDrum = track.instrument === 'drums';
+            {activeScene.tracks.map((track) => {
+              const audible = isTrackAudible(
+                track,
+                activeScene.tracks,
+                activeScene.hypeActive
+              );
+              const isDrum =
+                track.instrument === 'industrial_drums' ||
+                track.instrument === 'hype_perc';
+              const isHypeTrack = track.layer === 'hype';
+
               return (
                 <div
                   key={track.id}
-                  className={`grid grid-cols-[210px_1fr] gap-3 items-center py-2 px-2 rounded-md border border-[#1A2232] bg-[#0D1119] transition-opacity ${
-                    audible ? 'opacity-100' : 'opacity-50'
-                  }`}
+                  className={`grid grid-cols-[224px_1fr] gap-3 items-center py-2 px-2.5 rounded-md border transition-opacity ${
+                    isHypeTrack
+                      ? activeScene.hypeActive
+                        ? 'border-rose-500/40 bg-rose-950/15'
+                        : 'border-[#1A2232] bg-[#0B0E14] opacity-40'
+                      : 'border-[#1B2434] bg-[#0C1018]'
+                  } ${!audible && (!isHypeTrack || activeScene.hypeActive) ? 'opacity-45' : ''}`}
                 >
-                  {/* Track Header & Mixer Controls */}
-                  <div className="flex flex-col gap-2 pr-1">
+                  <div className="flex flex-col gap-1.5 pr-1">
                     <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-xs font-semibold text-slate-100 truncate">
+                      <span
+                        className={`text-xs font-semibold truncate ${
+                          isHypeTrack ? 'text-rose-300' : 'text-slate-100'
+                        }`}
+                      >
                         {track.name}
                       </span>
                       <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
-                          aria-label={`Mute traccia ${track.name}`}
+                          aria-label={`Mute ${track.name}`}
                           aria-pressed={track.muted}
                           onClick={() => handleTrackPatch(track.id, { muted: !track.muted })}
                           className={`w-6 h-6 text-[11px] font-mono font-semibold rounded border transition-colors ${
@@ -536,7 +643,7 @@ export function DynamicMusicComposerView({
                         </button>
                         <button
                           type="button"
-                          aria-label={`Solo traccia ${track.name}`}
+                          aria-label={`Solo ${track.name}`}
                           aria-pressed={track.solo}
                           onClick={() => handleTrackPatch(track.id, { solo: !track.solo })}
                           className={`w-6 h-6 text-[11px] font-mono font-semibold rounded border transition-colors ${
@@ -553,14 +660,14 @@ export function DynamicMusicComposerView({
                     <div className="flex items-center gap-2">
                       {!isDrum ? (
                         <select
-                          aria-label={`Forma d'onda traccia ${track.name}`}
+                          aria-label={`Forma d'onda ${track.name}`}
                           value={track.waveform}
                           onChange={(e) =>
                             handleTrackPatch(track.id, {
                               waveform: e.target.value as WaveformType,
                             })
                           }
-                          className="w-24 px-1.5 py-1 text-[11px] bg-[#0B0E14] border border-[#263248] rounded text-slate-300 focus:border-amber-500 focus:outline-none"
+                          className="w-24 px-1.5 py-1 text-[11px] bg-[#080A0E] border border-[#263248] rounded text-slate-300 focus:border-amber-500 focus:outline-none"
                         >
                           {MELODIC_WAVEFORMS.map((opt) => (
                             <option key={opt.value} value={opt.value}>
@@ -570,13 +677,13 @@ export function DynamicMusicComposerView({
                         </select>
                       ) : (
                         <span className="w-24 text-[11px] font-mono text-slate-500">
-                          Synth Kit
+                          {isHypeTrack ? 'Hype Kit' : 'Ind. Kit'}
                         </span>
                       )}
 
                       <input
                         type="range"
-                        aria-label={`Volume traccia ${track.name}`}
+                        aria-label={`Volume ${track.name}`}
                         min={0.1}
                         max={1}
                         step={0.05}
@@ -589,13 +696,20 @@ export function DynamicMusicComposerView({
                     </div>
                   </div>
 
-                  {/* 16 Step Buttons */}
                   <div className="grid grid-cols-16 gap-1">
                     {track.steps.map((note, stepIdx) => {
                       const isActive = note !== null;
                       const isPlayhead = currentStep === stepIdx;
                       const isBarStart = stepIdx % 4 === 0;
                       const noteLabel = isActive ? midiToNoteName(note, isDrum) : '';
+
+                      const activeStyle = isHypeTrack
+                        ? isPlayhead
+                          ? 'bg-rose-400 border-rose-100 text-slate-950 font-semibold scale-[1.03]'
+                          : 'bg-rose-500/85 border-rose-400/80 text-white hover:bg-rose-400'
+                        : isPlayhead
+                          ? 'bg-amber-300 border-amber-100 text-slate-950 font-semibold scale-[1.03]'
+                          : 'bg-amber-500/90 border-amber-400/80 text-slate-950 hover:bg-amber-400';
 
                       return (
                         <button
@@ -607,16 +721,14 @@ export function DynamicMusicComposerView({
                           aria-pressed={isActive}
                           onClick={() => handleStepClick(track, stepIdx)}
                           onContextMenu={(e) => handleStepRightClick(e, track, stepIdx)}
-                          className={`h-11 rounded text-[11px] font-mono tabular-nums font-medium border transition-all focus-visible:outline-2 focus-visible:outline-amber-400 ${
+                          className={`h-10 rounded text-[11px] font-mono tabular-nums font-medium border transition-all focus-visible:outline-2 focus-visible:outline-amber-400 ${
                             isActive
-                              ? isPlayhead
-                                ? 'bg-amber-300 border-amber-100 text-slate-950 font-semibold scale-[1.03]'
-                                : 'bg-amber-500/90 border-amber-400/80 text-slate-950 hover:bg-amber-400'
+                              ? activeStyle
                               : isPlayhead
                                 ? 'bg-[#1D273B] border-amber-500/60 text-slate-400'
                                 : isBarStart
                                   ? 'bg-[#141B29] border-[#263248] text-slate-500 hover:border-slate-500'
-                                  : 'bg-[#0F141E] border-[#1B2434] text-slate-600 hover:border-slate-600'
+                                  : 'bg-[#0E131D] border-[#1A2232] text-slate-600 hover:border-slate-600'
                           }`}
                         >
                           {noteLabel}
@@ -630,17 +742,6 @@ export function DynamicMusicComposerView({
           </div>
         </div>
       </section>
-
-      {/* Integrated audio_mapping.json Studio Section */}
-      <AudioMappingPanel
-        sfxList={sfxList}
-        themes={themes}
-        onUpdateSfxEvent={onUpdateSfxEvent}
-        onUpdateThemeEvent={(id, gameEvent) =>
-          onUpdateTheme(id, (prev) => ({ ...prev, gameEvent }))
-        }
-        onSelectThemeAndPlay={handleSelectThemeAndPlay}
-      />
     </div>
   );
 }

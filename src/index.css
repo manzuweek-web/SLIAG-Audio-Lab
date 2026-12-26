@@ -8,12 +8,21 @@
 @layer base {
   html {
     font-family: var(--font-sans);
-    background-color: #0b0e14;
-    color: #f1f5f9;
+    background-color: #080a0e;
+    color: #eef2f7;
     letter-spacing: 0.005em;
   }
 
-  /* Precision studio range sliders */
+  body {
+    background-color: #080a0e;
+    background-image:
+      radial-gradient(ellipse 80% 50% at 50% -10%, rgba(245, 158, 11, 0.06), transparent 60%),
+      linear-gradient(rgba(30, 41, 59, 0.12) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(30, 41, 59, 0.12) 1px, transparent 1px);
+    background-size: 100% 100%, 36px 36px, 36px 36px;
+  }
+
+  /* Precision Dark Glass Industrial range sliders */
   input[type="range"].studio-slider {
     -webkit-appearance: none;
     appearance: none;
@@ -31,7 +40,7 @@
   input[type="range"].studio-slider::-webkit-slider-runnable-track {
     height: 4px;
     border-radius: 2px;
-    background: #232c3d;
+    background: #222b3a;
   }
 
   input[type="range"].studio-slider::-webkit-slider-thumb {
@@ -39,7 +48,7 @@
     appearance: none;
     width: 14px;
     height: 14px;
-    border-radius: 3px;
+    border-radius: 2px;
     background: #f59e0b;
     border: 1px solid #fef3c7;
     margin-top: -5px;
@@ -54,35 +63,41 @@
   input[type="range"].studio-slider::-moz-range-track {
     height: 4px;
     border-radius: 2px;
-    background: #232c3d;
+    background: #222b3a;
   }
 
   input[type="range"].studio-slider::-moz-range-thumb {
     width: 14px;
     height: 14px;
-    border-radius: 3px;
+    border-radius: 2px;
     background: #f59e0b;
     border: 1px solid #fef3c7;
     transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
   }
 }
 
+/* Dark Glass Industrial panel primitive */
+.dark-glass-panel {
+  background: rgba(15, 20, 29, 0.82);
+  backdrop-filter: blur(12px);
+  border: 1px solid #222c3c;
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-/* Subtle dark scrollbar for code views and sequencer grids */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #0b0e14;
+  background: #080a0e;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #232c3d;
+  background: #243043;
   border-radius: 4px;
 }
 

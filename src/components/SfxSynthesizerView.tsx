@@ -1,28 +1,42 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Check,
-  Code2,
-  Copy,
   Download,
+  Layers,
   Play,
   RotateCcw,
-  Shuffle,
+  Sliders,
+  Trash2,
   Volume2,
 } from 'lucide-react';
 import {
-  generateCSharpSfxCode,
-  generateJsSfxCode,
-  sanitizeEventKey,
-} from '../audio/codeGenerator';
-import { DEFAULT_SFX_BY_ID, WAVEFORM_OPTIONS } from '../audio/presets';
-import { playSfxLive, renderSfxToWavBlob } from '../audio/synthEngine';
-import { SfxParams, SfxPresetId, WaveformType } from '../audio/types';
+  getSfxGodotResPath,
+  sanitizeEventBusSignal,
+} from '../audio/godotMapping';
+import {
+  FILTER_OPTIONS,
+  SFX_CATEGORY_LABELS,
+  SFX_GODOT_BUSES,
+  WAVEFORM_OPTIONS,
+  createThreeSfxVariants,
+} from '../audio/presets';
+import { playSfxLive, renderSfxToWav } from '../audio/synthEngine';
+import {
+  FilterMode,
+  SampleRateOption,
+  SfxCategory,
+  SfxGodotBus,
+  SfxParams,
+  SfxPresetId,
+  SfxVariant,
+  WaveformType,
+} from '../audio/types';
 import { triggerFileDownload } from '../audio/wavEncoder';
 import { WaveformVisualizer } from './WaveformVisualizer';
 
 interface SfxSynthesizerViewProps {
   sfxList: SfxParams[];
   selectedId: SfxPresetId;
+  sampleRate: SampleRateOption;
   onSelectId: (id: SfxPresetId) => void;
   onUpdateSfx: (id: SfxPresetId, patch: Partial<SfxParams>) => void;
   onResetSfx: (id: SfxPresetId) => void;
@@ -50,7 +64,7 @@ function SliderControl({
   onChange,
 }: SliderControlProps) {
   return (
-    <div className="flex flex-col gap-1.5">
+    <div className="flex flex-col gap-1">
       <div className="flex items-baseline justify-between gap-2">
         <label htmlFor={id} className="text-xs font-medium text-slate-300">
           {label}
@@ -76,6 +90,7 @@ function SliderControl({
 export function SfxSynthesizerView({
   sfxList,
   selectedId,
+  sampleRate,
   onSelectId,
   onUpdateSfx,
   onResetSfx,
@@ -85,21 +100,28 @@ export function SfxSynthesizerView({
     [sfxList, selectedId]
   );
 
-  const [codeLang, setCodeLang] = useState<'js' | 'csharp'>('js');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | SfxCategory>('all');
   const [playTriggerId, setPlayTriggerId] = useState(0);
   const [isExportingWav, setIsExportingWav] = useState(false);
-  const [copiedCode, setCopiedCode] = useState(false);
-  const [eventDraft, setEventDraft] = useState(activeSfx.gameEvent);
-  const [eventError, setEventError] = useState('');
+  const [lastExportNote, setLastExportNote] = useState('');
+  const [variantSeedCounter, setVariantSeedCounter] = useState(1);
+  const [signalDraft, setSignalDraft] = useState(activeSfx.eventBusSignal);
+  const [signalError, setSignalError] = useState('');
 
   useEffect(() => {
-    setEventDraft(activeSfx.gameEvent);
-    setEventError('');
-  }, [activeSfx.id, activeSfx.gameEvent]);
+    setSignalDraft(activeSfx.eventBusSignal);
+    setSignalError('');
+    setLastExportNote('');
+  }, [activeSfx.id, activeSfx.eventBusSignal]);
+
+  const filteredPresets = useMemo(() => {
+    if (categoryFilter === 'all') return sfxList;
+    return sfxList.filter((item) => item.category === categoryFilter);
+  }, [sfxList, categoryFilter]);
 
   const handleAudition = useCallback(
-    (target: SfxParams) => {
-      playSfxLive(target);
+    (target: SfxParams, variant?: SfxVariant) => {
+      playSfxLive(target, variant);
       if (target.id === activeSfx.id) {
         setPlayTriggerId((prev) => prev + 1);
       }
@@ -107,7 +129,7 @@ export function SfxSynthesizerView({
     [activeSfx.id]
   );
 
-  // Spacebar shortcut to audition current SFX when not typing in an input
+  // Spacebar shortcut for rapid combat auditioning
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -121,97 +143,114 @@ export function SfxSynthesizerView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeSfx, handleAudition]);
 
-  const generatedCode = useMemo(() => {
-    return codeLang === 'js'
-      ? generateJsSfxCode(activeSfx)
-      : generateCSharpSfxCode(activeSfx);
-  }, [activeSfx, codeLang]);
-
-  const handleExportWav = async () => {
+  const handleExportSingleWav = async (variant?: SfxVariant) => {
     setIsExportingWav(true);
     try {
-      const blob = await renderSfxToWavBlob(activeSfx);
-      triggerFileDownload(blob, `${activeSfx.id}.wav`);
+      const result = await renderSfxToWav(activeSfx, sampleRate, variant);
+      const filename = variant ? variant.filename : `${activeSfx.id}.wav`;
+      triggerFileDownload(result.blob, filename);
+      setLastExportNote(
+        `Esportato ${filename} (${result.channels === 1 ? 'Mono' : 'Stereo'}, ${sampleRate / 1000} kHz, picco ${result.limiterReport.outputPeakDbfs.toFixed(1)} dBFS)`
+      );
     } finally {
       setIsExportingWav(false);
     }
   };
 
-  const handleCopyCode = async () => {
-    try {
-      await navigator.clipboard.writeText(generatedCode);
-    } catch {
-      // Fallback for restricted clipboard environments
-      const textarea = document.createElement('textarea');
-      textarea.value = generatedCode;
-      document.body.appendChild(textarea);
-      textarea.select();
-      document.execCommand('copy');
-      document.body.removeChild(textarea);
-    }
-    setCopiedCode(true);
-    window.setTimeout(() => setCopiedCode(false), 1800);
+  const handleGenerateVariants = () => {
+    const nextSeed = variantSeedCounter + 1;
+    setVariantSeedCounter(nextSeed);
+    const variants = createThreeSfxVariants(activeSfx.id, nextSeed);
+    onUpdateSfx(activeSfx.id, { variants });
+    // Audition variant 01 immediately
+    handleAudition(activeSfx, variants[0]);
   };
 
-  const handleDownloadCode = () => {
-    const ext = codeLang === 'js' ? 'js' : 'cs';
-    const mime = codeLang === 'js' ? 'text/javascript' : 'text/plain';
-    const blob = new Blob([generatedCode], { type: `${mime};charset=utf-8` });
-    triggerFileDownload(blob, `sliag_${activeSfx.id}.${ext}`);
+  const handleClearVariants = () => {
+    onUpdateSfx(activeSfx.id, { variants: [] });
   };
 
-  const handleRandomizeVariation = () => {
-    const base = DEFAULT_SFX_BY_ID[activeSfx.id];
-    const jitter = (val: number, ratio: number, min: number, max: number) => {
-      const delta = (Math.random() * 2 - 1) * ratio;
-      return Math.max(min, Math.min(max, val * (1 + delta)));
-    };
-    const nextPatch: Partial<SfxParams> = {
-      frequency: Math.round(jitter(base.frequency, 0.3, 40, 2200)),
-      endFrequency: Math.round(jitter(base.endFrequency, 0.3, 25, 2200)),
-      decay: Number(jitter(base.decay, 0.35, 0.04, 1.6).toFixed(3)),
-      reverb: Number(jitter(Math.max(0.1, base.reverb), 0.4, 0, 0.85).toFixed(2)),
-      filterCutoff: Math.round(jitter(base.filterCutoff, 0.25, 300, 11000)),
-    };
-    onUpdateSfx(activeSfx.id, nextPatch);
-    playSfxLive({ ...activeSfx, ...nextPatch });
-    setPlayTriggerId((prev) => prev + 1);
-  };
-
-  const handleEventInputChange = (value: string) => {
-    setEventDraft(value);
-    if (!value.trim()) {
-      setEventError("Inserisci un identificativo evento (es. player.jump).");
+  const handleSignalInputChange = (value: string) => {
+    setSignalDraft(value);
+    const trimmed = value.trim();
+    if (!trimmed) {
+      setSignalError('Inserisci un segnale EventBus.gd valido (es. combat.hit_heavy).');
       return;
     }
-    setEventError('');
-    onUpdateSfx(activeSfx.id, {
-      gameEvent: sanitizeEventKey(value, `sfx.${activeSfx.id}`),
-    });
+    setSignalError('');
+    if (!/[._-]$/.test(trimmed)) {
+      onUpdateSfx(activeSfx.id, {
+        eventBusSignal: sanitizeEventBusSignal(trimmed, `sfx.${activeSfx.id}`),
+      });
+    }
   };
+
+  const handleSignalBlur = () => {
+    const cleaned = sanitizeEventBusSignal(signalDraft, `sfx.${activeSfx.id}`);
+    setSignalDraft(cleaned);
+    setSignalError('');
+    onUpdateSfx(activeSfx.id, { eventBusSignal: cleaned });
+  };
+
+  const resPathPreview = getSfxGodotResPath(activeSfx);
 
   return (
     <section
-      aria-label="SFX Synthesizer"
-      className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start"
+      aria-label="Combat & Terminal SFX Synthesizer"
+      className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
     >
-      {/* Left Rail: 6 Game SFX Presets */}
-      <aside className="lg:col-span-3 border border-[#1E2738] bg-[#111620] rounded-lg overflow-hidden">
-        <div className="px-4 py-3.5 border-b border-[#1E2738]">
-          <h2 className="text-sm font-semibold text-slate-100">Libreria Effetti SFX</h2>
+      {/* Left Rail: 19 SLA Presets grouped by Category */}
+      <aside className="lg:col-span-3 dark-glass-panel rounded-lg overflow-hidden flex flex-col">
+        <div className="px-4 py-3.5 border-b border-[#222C3C]">
+          <h2 className="text-sm font-semibold text-slate-100">Preset SLA (19)</h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            6 generatori procedurali royalty-free
+            The Slaughter~out!? · EventBus SFX
           </p>
+
+          <div
+            role="group"
+            aria-label="Filtra preset per categoria"
+            className="grid grid-cols-2 gap-1 mt-3 p-1 bg-[#080A0E] rounded-md border border-[#1E2738]"
+          >
+            {(
+              [
+                ['all', 'Tutti (19)'],
+                ['combat', 'Combat (9)'],
+                ['training_ui', 'UI & Drill (7)'],
+                ['arena_prop', 'Arena (3)'],
+              ] as const
+            ).map(([key, label]) => {
+              const active = categoryFilter === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setCategoryFilter(key)}
+                  className={`px-2 py-1.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-[#1D273A] text-amber-400'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        <ul className="divide-y divide-[#1A2232]" role="list">
-          {sfxList.map((preset) => {
+        <ul
+          className="divide-y divide-[#1A2232] max-h-[600px] overflow-y-auto"
+          role="list"
+        >
+          {filteredPresets.map((preset) => {
             const isSelected = preset.id === activeSfx.id;
             return (
               <li
                 key={preset.id}
-                className={`flex items-center justify-between gap-2 px-3 py-2.5 transition-colors ${
-                  isSelected ? 'bg-[#192233]' : 'hover:bg-[#151C29]'
+                className={`flex items-center justify-between gap-2 px-3 py-2 transition-colors ${
+                  isSelected ? 'bg-[#1A2334]' : 'hover:bg-[#141B27]'
                 }`}
               >
                 <button
@@ -221,21 +260,22 @@ export function SfxSynthesizerView({
                   className="flex-1 text-left min-w-0 py-1 px-1 rounded focus-visible:outline-2 focus-visible:outline-amber-500"
                 >
                   <div
-                    className={`text-sm font-medium truncate ${
+                    className={`text-xs font-semibold truncate ${
                       isSelected ? 'text-amber-400' : 'text-slate-100'
                     }`}
                   >
-                    {preset.name}
+                    {preset.id}
                   </div>
-                  <div className="text-xs font-mono text-slate-400 truncate mt-0.5">
-                    {preset.gameEvent} · {Math.round(preset.frequency)} Hz
+                  <div className="text-[11px] font-mono text-slate-400 truncate mt-0.5">
+                    {preset.godotBus} · {preset.is3dSpatial ? 'Mono 3D' : 'Stereo'}
+                    {preset.variants.length > 0 ? ' · x3' : ''}
                   </div>
                 </button>
                 <button
                   type="button"
                   onClick={() => handleAudition(preset)}
-                  aria-label={`Ascolta subito ${preset.name}`}
-                  className="shrink-0 w-9 h-9 flex items-center justify-center rounded-md border border-[#263248] text-slate-300 hover:text-amber-400 hover:border-amber-500/50 transition-colors focus-visible:outline-2 focus-visible:outline-amber-500"
+                  aria-label={`Ascolta subito ${preset.id}`}
+                  className="shrink-0 w-8 h-8 flex items-center justify-center rounded border border-[#283449] text-slate-300 hover:text-amber-400 hover:border-amber-500/60 transition-colors focus-visible:outline-2 focus-visible:outline-amber-500"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />
                 </button>
@@ -243,70 +283,75 @@ export function SfxSynthesizerView({
             );
           })}
         </ul>
-
-        <div className="p-3 border-t border-[#1E2738] flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleRandomizeVariation}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-[#263248] text-slate-200 hover:bg-[#192233] transition-colors whitespace-nowrap"
-          >
-            <Shuffle className="w-3.5 h-3.5" />
-            Variazione
-          </button>
-          <button
-            type="button"
-            onClick={() => onResetSfx(activeSfx.id)}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-[#263248] text-slate-300 hover:bg-[#192233] transition-colors whitespace-nowrap"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Ripristina
-          </button>
-        </div>
       </aside>
 
-      {/* Center Stage: Oscilloscope + Parametric Controls */}
-      <div className="lg:col-span-5 flex flex-col gap-5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
+      {/* Center Stage: Analyzer + Multi-Layer Synthesizer */}
+      <div className="lg:col-span-5 flex flex-col gap-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
-            <h1 className="text-2xl font-semibold tracking-tight text-slate-50 text-balance">
+            <div className="text-xs font-mono text-slate-400">
+              {SFX_CATEGORY_LABELS[activeSfx.category]} · {activeSfx.eventBusSignal}
+            </div>
+            <h1 className="text-2xl font-semibold tracking-tight text-slate-50 mt-0.5 text-balance">
               {activeSfx.name}
             </h1>
-            <p className="text-sm text-slate-400 mt-1">{activeSfx.description}</p>
+            <p className="text-xs text-slate-400 mt-1">{activeSfx.description}</p>
           </div>
-          <div className="flex items-center gap-2.5 shrink-0">
+
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => handleAudition(activeSfx)}
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-md bg-amber-500 text-slate-950 hover:bg-amber-400 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
             >
               <Volume2 className="w-4 h-4" />
               Ascolta SFX
             </button>
             <button
               type="button"
-              onClick={handleExportWav}
+              onClick={() => handleExportSingleWav()}
               disabled={isExportingWav}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-md border border-[#2A364D] bg-[#141B27] text-slate-100 hover:bg-[#1B2435] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-sm font-medium rounded-md border border-[#2A364D] bg-[#131925] text-slate-100 hover:bg-[#1B2435] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
             >
               <Download className="w-4 h-4" />
-              {isExportingWav ? 'Rendering...' : 'Esporta .WAV'}
+              {isExportingWav ? 'Export...' : 'Esporta .WAV'}
             </button>
           </div>
         </div>
 
-        <WaveformVisualizer params={activeSfx} playTriggerId={playTriggerId} />
+        {lastExportNote && (
+          <div className="text-xs font-mono text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 rounded-md px-3 py-2">
+            {lastExportNote}
+          </div>
+        )}
 
-        {/* Synthesis Parameters Panel */}
-        <div className="border border-[#1E2738] bg-[#111620] rounded-lg p-5 flex flex-col gap-5">
-          {/* Waveform Selector */}
+        <WaveformVisualizer
+          params={activeSfx}
+          playTriggerId={playTriggerId}
+          sampleRate={sampleRate}
+        />
+
+        {/* Multi-Layer DSP Controls */}
+        <div className="dark-glass-panel rounded-lg p-5 flex flex-col gap-5">
+          {/* Layer 1: Primary Oscillator & Sub Punch */}
           <div>
-            <span className="block text-xs font-medium text-slate-300 mb-2">
-              Forma d&apos;onda oscillatore
-            </span>
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <span className="text-xs font-semibold text-slate-200">
+                Oscillatore &amp; Sub Punch
+              </span>
+              <button
+                type="button"
+                onClick={() => onResetSfx(activeSfx.id)}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 hover:text-amber-400 transition-colors"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Ripristina preset
+              </button>
+            </div>
             <div
               role="group"
               aria-label="Forma d'onda"
-              className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 p-1 bg-[#0B0E14] rounded-md border border-[#1E2738]"
+              className="grid grid-cols-2 sm:grid-cols-5 gap-1 p-1 bg-[#080A0E] rounded-md border border-[#1E2738] mb-4"
             >
               {WAVEFORM_OPTIONS.map((opt) => {
                 const active = activeSfx.waveform === opt.value;
@@ -318,7 +363,7 @@ export function SfxSynthesizerView({
                     onClick={() =>
                       onUpdateSfx(activeSfx.id, { waveform: opt.value as WaveformType })
                     }
-                    className={`px-2 py-2 text-xs font-medium rounded transition-colors whitespace-nowrap truncate ${
+                    className={`px-2 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
                       active
                         ? 'bg-amber-500 text-slate-950 font-semibold'
                         : 'text-slate-400 hover:text-slate-100 hover:bg-[#161D2B]'
@@ -329,205 +374,465 @@ export function SfxSynthesizerView({
                 );
               })}
             </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-3.5">
+              <SliderControl
+                id="sfx-freq-start"
+                label="Frequenza iniziale"
+                value={activeSfx.frequency}
+                min={40}
+                max={2600}
+                step={5}
+                displayValue={`${Math.round(activeSfx.frequency)} Hz`}
+                onChange={(v) => onUpdateSfx(activeSfx.id, { frequency: v })}
+              />
+              <SliderControl
+                id="sfx-freq-end"
+                label="Frequenza finale"
+                value={activeSfx.endFrequency}
+                min={20}
+                max={2600}
+                step={5}
+                displayValue={`${Math.round(activeSfx.endFrequency)} Hz`}
+                onChange={(v) => onUpdateSfx(activeSfx.id, { endFrequency: v })}
+              />
+              <SliderControl
+                id="sfx-sub-mix"
+                label="Sub / Punch Layer"
+                value={activeSfx.subMix}
+                min={0}
+                max={1}
+                step={0.01}
+                displayValue={`${Math.round(activeSfx.subMix * 100)}%`}
+                onChange={(v) => onUpdateSfx(activeSfx.id, { subMix: v })}
+              />
+              <SliderControl
+                id="sfx-sub-freq"
+                label="Frequenza Sub Body"
+                value={activeSfx.subFreq}
+                min={35}
+                max={220}
+                step={1}
+                displayValue={`${Math.round(activeSfx.subFreq)} Hz`}
+                onChange={(v) => onUpdateSfx(activeSfx.id, { subFreq: v })}
+              />
+            </div>
           </div>
 
-          {/* Primary Required Controls: Frequency, Decay, Reverb */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4">
-            <SliderControl
-              id="sfx-freq-start"
-              label="Frequenza iniziale"
-              value={activeSfx.frequency}
-              min={40}
-              max={2400}
-              step={5}
-              displayValue={`${Math.round(activeSfx.frequency)} Hz`}
-              onChange={(v) => onUpdateSfx(activeSfx.id, { frequency: v })}
-            />
-            <SliderControl
-              id="sfx-freq-end"
-              label="Frequenza finale (sweep)"
-              value={activeSfx.endFrequency}
-              min={20}
-              max={2400}
-              step={5}
-              displayValue={`${Math.round(activeSfx.endFrequency)} Hz`}
-              onChange={(v) => onUpdateSfx(activeSfx.id, { endFrequency: v })}
-            />
-            <SliderControl
-              id="sfx-decay"
-              label="Decadimento"
-              value={activeSfx.decay}
-              min={0.03}
-              max={1.8}
-              step={0.01}
-              displayValue={`${Math.round(activeSfx.decay * 1000)} ms`}
-              onChange={(v) => onUpdateSfx(activeSfx.id, { decay: v })}
-            />
-            <SliderControl
-              id="sfx-reverb"
-              label="Riverbero (Wet)"
-              value={activeSfx.reverb}
-              min={0}
-              max={1}
-              step={0.01}
-              displayValue={`${Math.round(activeSfx.reverb * 100)}%`}
-              onChange={(v) => onUpdateSfx(activeSfx.id, { reverb: v })}
-            />
+          {/* Layer 2: Filtered Noise + Transient Shaper + Envelope */}
+          <div className="pt-4 border-t border-[#202939]">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <span className="text-xs font-semibold text-slate-200">
+                Noise Filtrato, Transient Shaper &amp; Inviluppo
+              </span>
+              <div
+                role="group"
+                aria-label="Tipo filtro"
+                className="inline-flex p-0.5 bg-[#080A0E] border border-[#1E2738] rounded"
+              >
+                {FILTER_OPTIONS.map((f) => (
+                  <button
+                    key={f.value}
+                    type="button"
+                    aria-pressed={activeSfx.filterType === f.value}
+                    onClick={() =>
+                      onUpdateSfx(activeSfx.id, { filterType: f.value as FilterMode })
+                    }
+                    className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                      activeSfx.filterType === f.value
+                        ? 'bg-[#1D273A] text-amber-400'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-3.5">
+              <SliderControl
+                id="sfx-noise-mix"
+                label="Mix Rumore"
+                value={activeSfx.noiseMix}
+                min={0}
+                max={1}
+                step={0.01}
+                displayValue={`${Math.round(activeSfx.noiseMix * 100)}%`}
+                onChange={(v) => onUpdateSfx(activeSfx.id, { noiseMix: v })}
+              />
+              <SliderControl
+                id="sfx-transient"
+                label="Transient Punch"
+                value={activeSfx.transientPunch}
+                min={0}
+                max={1}
+                step={0.01}
+                displayValue={`${Math.round(activeSfx.transientPunch * 100)}%`}
+                onChange={(v) => onUpdateSfx(activeSfx.id, { transientPunch: v })}
+              />
+              <SliderControl
+                id="sfx-filter-cutoff"
+                label="Cutoff Filtro"
+                value={activeSfx.filterCutoff}
+                min={150}
+                max={12000}
+                step={50}
+                displayValue={`${Math.round(activeSfx.filterCutoff)} Hz`}
+                onChange={(v) => onUpdateSfx(activeSfx.id, { filterCutoff: v })}
+              />
+              <SliderControl
+                id="sfx-decay"
+                label="Decadimento"
+                value={activeSfx.decay}
+                min={0.03}
+                max={1.8}
+                step={0.01}
+                displayValue={`${Math.round(activeSfx.decay * 1000)} ms`}
+                onChange={(v) => onUpdateSfx(activeSfx.id, { decay: v })}
+              />
+            </div>
           </div>
 
-          {/* Shaping Controls */}
-          <div className="pt-4 border-t border-[#1E2738] grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4">
-            <SliderControl
-              id="sfx-reverb-decay"
-              label="Coda riverbero"
-              value={activeSfx.reverbDecay}
-              min={0.15}
-              max={2.2}
-              step={0.05}
-              displayValue={`${activeSfx.reverbDecay.toFixed(2)} s`}
-              onChange={(v) => onUpdateSfx(activeSfx.id, { reverbDecay: v })}
-            />
-            <SliderControl
-              id="sfx-filter"
-              label="Filtro passa-basso"
-              value={activeSfx.filterCutoff}
-              min={200}
-              max={12000}
-              step={50}
-              displayValue={`${Math.round(activeSfx.filterCutoff)} Hz`}
-              onChange={(v) => onUpdateSfx(activeSfx.id, { filterCutoff: v })}
-            />
-            <SliderControl
-              id="sfx-noise-mix"
-              label="Mix rumore"
-              value={activeSfx.noiseMix}
-              min={0}
-              max={1}
-              step={0.01}
-              displayValue={`${Math.round(activeSfx.noiseMix * 100)}%`}
-              onChange={(v) => onUpdateSfx(activeSfx.id, { noiseMix: v })}
-            />
-            <SliderControl
-              id="sfx-volume"
-              label="Volume uscita"
-              value={activeSfx.volume}
-              min={0.1}
-              max={1}
-              step={0.01}
-              displayValue={`${Math.round(activeSfx.volume * 100)}%`}
-              onChange={(v) => onUpdateSfx(activeSfx.id, { volume: v })}
-            />
-          </div>
+          {/* Layer 3: PS2 Bitcrusher + Reverb & Delay */}
+          <div className="pt-4 border-t border-[#202939]">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <span className="text-xs font-semibold text-slate-200">
+                PS2 Lo-Fi Bitcrusher &amp; Spazio (Riverbero / Delay)
+              </span>
+              <button
+                type="button"
+                aria-pressed={activeSfx.ps2GritEnabled}
+                onClick={() =>
+                  onUpdateSfx(activeSfx.id, { ps2GritEnabled: !activeSfx.ps2GritEnabled })
+                }
+                className={`px-2.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
+                  activeSfx.ps2GritEnabled
+                    ? 'border-amber-500/70 bg-amber-500/15 text-amber-300'
+                    : 'border-[#263248] text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                PS2 Grit: {activeSfx.ps2GritEnabled ? 'ON' : 'OFF'}
+              </button>
+            </div>
 
-          {/* Game Event Mapping Field */}
-          <div className="pt-4 border-t border-[#1E2738]">
-            <label
-              htmlFor="sfx-game-event"
-              className="block text-xs font-medium text-slate-300 mb-1.5"
-            >
-              Evento di gioco associato (per audio_mapping.json)
-            </label>
-            <input
-              id="sfx-game-event"
-              type="text"
-              value={eventDraft}
-              onChange={(e) => handleEventInputChange(e.target.value)}
-              placeholder="es. player.jump"
-              className="w-full px-3 py-2 text-sm font-mono bg-[#0B0E14] border border-[#263248] rounded-md text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
-            />
-            {eventError && (
-              <p role="alert" className="text-xs text-rose-400 mt-1.5">
-                {eventError}
-              </p>
-            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-3.5">
+              {activeSfx.ps2GritEnabled && (
+                <>
+                  <SliderControl
+                    id="sfx-bitdepth"
+                    label="Bitcrusher Depth"
+                    value={activeSfx.bitDepth}
+                    min={4}
+                    max={16}
+                    step={1}
+                    displayValue={`${activeSfx.bitDepth} bit`}
+                    onChange={(v) => onUpdateSfx(activeSfx.id, { bitDepth: v })}
+                  />
+                  <SliderControl
+                    id="sfx-sr-reduce"
+                    label="Decimazione SR"
+                    value={activeSfx.sampleRateReduction}
+                    min={1}
+                    max={10}
+                    step={1}
+                    displayValue={`${activeSfx.sampleRateReduction}×`}
+                    onChange={(v) => onUpdateSfx(activeSfx.id, { sampleRateReduction: v })}
+                  />
+                </>
+              )}
+              <SliderControl
+                id="sfx-reverb"
+                label="Riverbero (Wet)"
+                value={activeSfx.reverb}
+                min={0}
+                max={1}
+                step={0.01}
+                displayValue={`${Math.round(activeSfx.reverb * 100)}%`}
+                onChange={(v) => onUpdateSfx(activeSfx.id, { reverb: v })}
+              />
+              <SliderControl
+                id="sfx-delay-time"
+                label="Delay Slapback"
+                value={activeSfx.delayTime}
+                min={0}
+                max={0.35}
+                step={0.01}
+                displayValue={
+                  activeSfx.delayTime > 0
+                    ? `${Math.round(activeSfx.delayTime * 1000)} ms`
+                    : 'Off'
+                }
+                onChange={(v) =>
+                  onUpdateSfx(activeSfx.id, {
+                    delayTime: v,
+                    delayFeedback: v > 0 && activeSfx.delayFeedback === 0 ? 0.22 : activeSfx.delayFeedback,
+                  })
+                }
+              />
+            </div>
           </div>
         </div>
       </div>
 
-      {/* Right Column: Live Code Function Export (JavaScript / C#) */}
-      <div className="lg:col-span-4 border border-[#1E2738] bg-[#111620] rounded-lg overflow-hidden flex flex-col">
-        <div className="px-4 py-3.5 border-b border-[#1E2738] flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Code2 className="w-4 h-4 text-amber-400" />
-            <h2 className="text-sm font-semibold text-slate-100">Esporta Codice Funzione</h2>
+      {/* Right Rail: Godot 4.8 Engine Configuration & x3 Anti-Machine-Gun Variants */}
+      <div className="lg:col-span-4 flex flex-col gap-4">
+        {/* Godot 4.8 Per-Sound Bus & Spatialization Config */}
+        <div className="dark-glass-panel rounded-lg p-5 flex flex-col gap-4">
+          <div className="flex items-center gap-2 border-b border-[#202939] pb-3">
+            <Sliders className="w-4 h-4 text-amber-400 shrink-0" />
+            <div>
+              <h2 className="text-sm font-semibold text-slate-100">
+                Configurazione Godot 4.8
+              </h2>
+              <p className="text-[11px] font-mono text-slate-400 truncate mt-0.5">
+                {resPathPreview}
+              </p>
+            </div>
           </div>
 
-          <div
-            role="tablist"
-            aria-label="Linguaggio codice esportazione"
-            className="flex items-center gap-1 p-0.5 bg-[#0B0E14] border border-[#1E2738] rounded-md"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={codeLang === 'js'}
-              onClick={() => setCodeLang('js')}
-              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                codeLang === 'js'
-                  ? 'bg-[#1D273A] text-amber-400'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
+          {/* Godot Audio Bus */}
+          <div>
+            <span className="block text-xs font-medium text-slate-300 mb-1.5">
+              Bus Audio Godot
+            </span>
+            <div
+              role="group"
+              aria-label="Bus Audio Godot"
+              className="grid grid-cols-3 gap-1 p-1 bg-[#080A0E] border border-[#1E2738] rounded-md"
             >
-              JavaScript
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={codeLang === 'csharp'}
-              onClick={() => setCodeLang('csharp')}
-              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                codeLang === 'csharp'
-                  ? 'bg-[#1D273A] text-amber-400'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
+              {SFX_GODOT_BUSES.map((bus) => {
+                const active = activeSfx.godotBus === bus;
+                return (
+                  <button
+                    key={bus}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() =>
+                      onUpdateSfx(activeSfx.id, { godotBus: bus as SfxGodotBus })
+                    }
+                    className={`py-1.5 text-xs font-mono font-medium rounded transition-colors ${
+                      active
+                        ? 'bg-[#1D273A] text-amber-400'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {bus}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Volume in dB (-24 to 0 dB) */}
+          <SliderControl
+            id="godot-volume-db"
+            label="Volume Godot (dB)"
+            value={activeSfx.volumeDb}
+            min={-24}
+            max={0}
+            step={0.5}
+            displayValue={`${activeSfx.volumeDb.toFixed(1)} dB`}
+            onChange={(v) => onUpdateSfx(activeSfx.id, { volumeDb: v })}
+          />
+
+          {/* pitch_min / pitch_max */}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label
+                htmlFor="godot-pitch-min"
+                className="block text-xs font-medium text-slate-300 mb-1"
+              >
+                pitch_min
+              </label>
+              <input
+                id="godot-pitch-min"
+                type="number"
+                min={0.5}
+                max={1.5}
+                step={0.01}
+                value={activeSfx.pitchMin}
+                onChange={(e) => {
+                  const val = Math.max(0.5, Math.min(activeSfx.pitchMax, Number(e.target.value)));
+                  onUpdateSfx(activeSfx.id, { pitchMin: Number(val.toFixed(2)) });
+                }}
+                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-[#080A0E] border border-[#263248] rounded text-slate-100 focus:border-amber-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="godot-pitch-max"
+                className="block text-xs font-medium text-slate-300 mb-1"
+              >
+                pitch_max
+              </label>
+              <input
+                id="godot-pitch-max"
+                type="number"
+                min={0.5}
+                max={2.0}
+                step={0.01}
+                value={activeSfx.pitchMax}
+                onChange={(e) => {
+                  const val = Math.max(activeSfx.pitchMin, Math.min(2.0, Number(e.target.value)));
+                  onUpdateSfx(activeSfx.id, { pitchMax: Number(val.toFixed(2)) });
+                }}
+                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-[#080A0E] border border-[#263248] rounded text-slate-100 focus:border-amber-500 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {/* is_3d_spatial (Mono/Stereo) + max_polyphony */}
+          <div className="grid grid-cols-2 gap-3 items-end">
+            <div>
+              <span className="block text-xs font-medium text-slate-300 mb-1">
+                is_3d_spatial
+              </span>
+              <button
+                type="button"
+                aria-pressed={activeSfx.is3dSpatial}
+                onClick={() =>
+                  onUpdateSfx(activeSfx.id, { is3dSpatial: !activeSfx.is3dSpatial })
+                }
+                className={`w-full px-2.5 py-1.5 text-xs font-mono rounded border transition-colors whitespace-nowrap ${
+                  activeSfx.is3dSpatial
+                    ? 'border-amber-500/70 bg-amber-500/15 text-amber-300'
+                    : 'border-[#263248] bg-[#080A0E] text-slate-300'
+                }`}
+              >
+                {activeSfx.is3dSpatial ? 'true · Mono' : 'false · Stereo'}
+              </button>
+            </div>
+            <div>
+              <label
+                htmlFor="godot-polyphony"
+                className="block text-xs font-medium text-slate-300 mb-1"
+              >
+                max_polyphony
+              </label>
+              <input
+                id="godot-polyphony"
+                type="number"
+                min={1}
+                max={16}
+                step={1}
+                value={activeSfx.maxPolyphony}
+                onChange={(e) =>
+                  onUpdateSfx(activeSfx.id, {
+                    maxPolyphony: Math.max(1, Math.min(16, Math.round(Number(e.target.value) || 1))),
+                  })
+                }
+                className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-[#080A0E] border border-[#263248] rounded text-slate-100 focus:border-amber-500 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {/* EventBus.gd Signal */}
+          <div>
+            <label
+              htmlFor="godot-eventbus-signal"
+              className="block text-xs font-medium text-slate-300 mb-1"
             >
-              C# (Unity)
-            </button>
+              Segnale EventBus.gd
+            </label>
+            <input
+              id="godot-eventbus-signal"
+              type="text"
+              value={signalDraft}
+              onChange={(e) => handleSignalInputChange(e.target.value)}
+              onBlur={handleSignalBlur}
+              placeholder="es. combat.hit_heavy"
+              className="w-full px-3 py-2 text-xs font-mono bg-[#080A0E] border border-[#263248] rounded text-amber-300 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
+            />
+            {signalError && (
+              <p role="alert" className="text-xs text-rose-400 mt-1">
+                {signalError}
+              </p>
+            )}
           </div>
         </div>
 
-        <div className="px-4 py-2.5 border-b border-[#1A2232] bg-[#0D1119] flex items-center justify-between gap-2 text-xs text-slate-400">
-          <span className="truncate font-mono text-slate-300">
-            {codeLang === 'js'
-              ? `sliag_${activeSfx.id}.js`
-              : `sliag_${activeSfx.id}.cs`}
-          </span>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleCopyCode}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded border border-[#263248] text-slate-200 hover:border-amber-500/60 hover:text-amber-300 transition-colors whitespace-nowrap"
-            >
-              {copiedCode ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-emerald-400" />
-                  Copiato
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" />
-                  Copia codice
-                </>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={handleDownloadCode}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded border border-[#263248] text-slate-200 hover:bg-[#192233] transition-colors whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Scarica
-            </button>
+        {/* Anti-Machine-Gun Variants Generator (x3) */}
+        <div className="dark-glass-panel rounded-lg p-5 flex flex-col gap-3.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Layers className="w-4 h-4 text-amber-400 shrink-0" />
+              <div>
+                <h2 className="text-sm font-semibold text-slate-100">
+                  Varianti Combat (x3)
+                </h2>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Micro-variazioni pitch/timbro anti-effetto mitragliatrice
+                </p>
+              </div>
+            </div>
+            {activeSfx.variants.length > 0 && (
+              <button
+                type="button"
+                onClick={handleClearVariants}
+                aria-label="Rimuovi varianti generate"
+                className="p-1.5 rounded border border-[#263248] text-slate-400 hover:text-rose-400 hover:border-rose-500/50 transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
-        </div>
 
-        <div className="p-4 bg-[#090C11] overflow-auto max-h-[540px]">
-          <pre
-            data-testid="sfx-code-preview"
-            className="font-mono text-[11.5px] leading-relaxed text-slate-200 whitespace-pre"
+          <button
+            type="button"
+            onClick={handleGenerateVariants}
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-md border border-amber-500/70 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 transition-colors whitespace-nowrap"
           >
-            <code>{generatedCode}</code>
-          </pre>
+            <Layers className="w-3.5 h-3.5" />
+            Genera Varianti (x3)
+          </button>
+
+          {activeSfx.variants.length === 0 ? (
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Nessuna variante attiva per <span className="font-mono text-slate-300">{activeSfx.id}</span>.
+              Premi &ldquo;Genera Varianti (x3)&rdquo; per creare{' '}
+              <span className="font-mono text-slate-400">_01.wav</span>,{' '}
+              <span className="font-mono text-slate-400">_02.wav</span> e{' '}
+              <span className="font-mono text-slate-400">_03.wav</span> pronti nel bundle Godot.
+            </p>
+          ) : (
+            <ul className="divide-y divide-[#1E2738] border border-[#1E2738] rounded-md bg-[#080A0E]">
+              {activeSfx.variants.map((variant) => (
+                <li
+                  key={variant.suffix}
+                  className="flex items-center justify-between gap-2 px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-mono font-medium text-slate-100 truncate">
+                      {variant.filename}
+                    </div>
+                    <div className="text-[11px] font-mono tabular-nums text-slate-400">
+                      Pitch {Math.round(variant.pitchFactor * 100)}% · Cutoff{' '}
+                      {Math.round(variant.cutoffFactor * 100)}%
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleAudition(activeSfx, variant)}
+                      aria-label={`Ascolta variante ${variant.filename}`}
+                      className="w-8 h-8 inline-flex items-center justify-center rounded border border-[#263248] text-slate-300 hover:text-amber-400 hover:border-amber-500/60 transition-colors"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleExportSingleWav(variant)}
+                      aria-label={`Scarica variante ${variant.filename}`}
+                      className="w-8 h-8 inline-flex items-center justify-center rounded border border-[#263248] text-slate-300 hover:text-slate-100 hover:bg-[#192233] transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </div>
     </section>
