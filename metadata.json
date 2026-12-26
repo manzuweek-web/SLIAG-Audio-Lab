@@ -1,0 +1,6 @@
+{
+  "name": "SLIAG Procedural Game Audio Lab",
+  "description": "Laboratorio procedurale basato su Web Audio API per creare effetti sonori parametrizzabili, loop musicali adattivi ed esportazioni .wav, JavaScript, C# e audio_mapping.json per videogiochi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
